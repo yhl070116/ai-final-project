@@ -95,14 +95,94 @@
 **보낸 프롬프트**
 
 ```text
-다음과 같은 조건을 기준으로 배달주문.csv를 읽고 실행하는 main.py를 pytest로 테스트하여 테스트 결과를 출력할 수 있는 프로그램을 재작성해줘. 작성한 프로그램은 test_project.py 파일 내에 코드로 재작성해줘.
+다음과 같은 조건을 기준으로 배달주문.csv를 읽고 실행하는 main.py를 pytest로 테스트하여 테스트 결과를 출력할 수 있는 프로그램을 작성해줘. 작성한 프로그램은 test_project.py 파일 내에 코드로 작성해줘.
+나는 밑에서 조건으로 제시할 정상, 예외, 경계값 3개의 분야에서 pytest를 통해 테스트 할 거야.
 예시는 참고용으로 제시했을 뿐, 예시로 입력된 데이터만 테스트 하지 않게 해줘.
 정상 : 예시) 2026-03-02,치킨,19861 : 날짜, 음식종류, 금액 등이 정상적으로 있는 이 경우엔 남김에 그대로 남는다.
 예외 : 예시) 2026-04-10,분식, : 예시처럼 행에서 금액란이 빈 상태인 경우, 버림의 [ 수치가 비어있음 ]이 1 증가하도록 한다.
 경계값 : 예시) 2026-05-03,중식,80000 : 예시에 있는 것처럼 금액의 설정된 최댓값이 80000인데 행에 입력된 금액란의 수치가 80000이라면 제외하지 않는다. 제외하지 않고 정상 처리로 간주한다.
 ```
 
-- **받은 답**:test_project 파일에 그대로 작성되어 있다.
+- **받은 답**:
+```
+import config
+import main
+
+
+def _run_csv(tmp_path, monkeypatch, capsys, rows):
+    settings = config.설정()
+    csv_path = tmp_path / "배달주문.csv"
+    csv_path.write_text(
+        "날짜,음식종류,금액\n" + "\n".join(rows) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        config,
+        "설정",
+        lambda: {**settings, "파일": str(csv_path)},
+    )
+
+    main.main()
+    return capsys.readouterr().out
+
+
+def test_normal_rows_are_read_and_kept(tmp_path, monkeypatch, capsys):
+    output = _run_csv(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        [
+            "2026-07-14,한식,31542",
+            "2026-08-03,치킨,12703",
+            "2026-09-22,피자,49599",
+        ],
+    )
+
+    assert "읽은 행 수: 3" in output
+    assert "분석할 행 수: 3" in output
+    assert "버린 행 수: 0" in output
+
+    totals = output.split("[분류별 합계]", 1)[1]
+    assert "한식" in totals
+    assert "31,542 원" in totals
+    assert "치킨" in totals
+    assert "12,703 원" in totals
+    assert "피자" in totals
+    assert "49,599 원" in totals
+
+
+def test_empty_amount_is_counted_as_exception(tmp_path, monkeypatch, capsys):
+    output = _run_csv(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        [
+            "2026-07-14,한식,31542",
+            "2026-08-21,중식,",
+            "2026-09-22,피자,49599",
+        ],
+    )
+
+    assert "읽은 행 수: 3" in output
+    assert "분석할 행 수: 2" in output
+    assert "버린 행 수: 1  (수치가 비어 있음 1 · 숫자가 아님 0 · 범위 밖 0)" in output
+    assert "CSV 3행: 날짜=2026-08-21, 분류=중식, 수치='' -> 수치가 비어 있음" in output
+
+
+def test_configured_maximum_amount_is_kept(tmp_path, monkeypatch, capsys):
+    maximum = config.설정()["최댓값"]
+    output = _run_csv(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        [f"2026-12-01,분식,{maximum}"],
+    )
+
+    assert "읽은 행 수: 1" in output
+    assert "분석할 행 수: 1" in output
+    assert "버린 행 수: 0  (수치가 비어 있음 0 · 숫자가 아님 0 · 범위 밖 0)" in output
+    assert f"{maximum:,} 원" in output
+```
 - **그대로 썼나**: 그대로 썼다
 - **내가 바꾼 것**:X
 - **왜 바꿨나**:X
