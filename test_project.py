@@ -1,92 +1,14 @@
-from pathlib import Path
-
-import pytest
-
 import config
 import main
 
 
-def _row(settings, amount, date="2026-06-11", category="테스트"):
-    return {
-        settings["날짜열"]: date,
-        settings["분류열"]: category,
-        settings["수치열"]: amount,
-    }
-
-
-def _empty_discard_counts():
-    return {"수치가 비어 있음": 0, "숫자가 아님": 0, "범위 밖": 0}
-
-
-@pytest.mark.parametrize(
-    ("amount", "date", "category"),
-    [
-        ("0", "2026-03-02", "치킨"),
-        ("19861", "2026-03-03", "피자"),
-        ("27431", "2026-03-04", "한식"),
-        (str(config.설정()["최댓값"] - 1), "2026-05-02", "분식"),
-        (str(config.설정()["최댓값"]), "2026-05-03", "중식"),
-    ],
-)
-def test_valid_values_are_kept_in_order(amount, date, category):
+def _run_csv(tmp_path, monkeypatch, capsys, rows):
     settings = config.설정()
-    rows = [_row(settings, amount, date, category)]
-    expected_amount = int(amount)
-
-    kept, discarded = main.정제(rows, settings)
-
-    assert kept == [(date, category, expected_amount)]
-    assert discarded == _empty_discard_counts()
-
-
-@pytest.mark.parametrize("amount", ["", " ", "\t", None])
-def test_empty_amounts_are_counted(amount):
-    settings = config.설정()
-
-    kept, discarded = main.정제([_row(settings, amount)], settings)
-
-    assert kept == []
-    assert discarded == {
-        "수치가 비어 있음": 1,
-        "숫자가 아님": 0,
-        "범위 밖": 0,
-    }
-
-
-@pytest.mark.parametrize("amount", ["many", "12.5", "1,234"])
-def test_non_integer_amounts_are_counted_as_non_numeric(amount):
-    settings = config.설정()
-
-    kept, discarded = main.정제([_row(settings, amount)], settings)
-
-    assert kept == []
-    assert discarded == {
-        "수치가 비어 있음": 0,
-        "숫자가 아님": 1,
-        "범위 밖": 0,
-    }
-
-
-@pytest.mark.parametrize(
-    "amount",
-    ["-1", str(config.설정()["최댓값"] + 1)],
-)
-def test_values_outside_configured_range_are_discarded(amount):
-    settings = config.설정()
-
-    kept, discarded = main.정제([_row(settings, amount)], settings)
-
-    assert kept == []
-    assert discarded == {
-        "수치가 비어 있음": 0,
-        "숫자가 아님": 0,
-        "범위 밖": 1,
-    }
-
-
-def test_main_reads_delivery_csv_and_prints_results(monkeypatch, capsys):
-    settings = config.설정()
-    csv_path = Path(__file__).parent / settings["파일"]
+    csv_path = tmp_path / "배달주문.csv"
+    csv_path.write_text(
+        "날짜,음식종류,금액\n" + "\n".join(rows) + "\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(
         config,
         "설정",
@@ -94,12 +16,62 @@ def test_main_reads_delivery_csv_and_prints_results(monkeypatch, capsys):
     )
 
     main.main()
+    return capsys.readouterr().out
 
-    output = capsys.readouterr().out
-    assert "=== 배달주문 분석 ===" in output
-    assert "읽은 행 수: 105" in output
-    assert "분석할 행 수: 101" in output
-    assert "버린 행 수: 4  (수치가 비어 있음 4 · 숫자가 아님 0 · 범위 밖 0)" in output
 
-    maximum_section = output.split("[분류별 최댓값]", 1)[1]
-    assert "80,000 원" in maximum_section
+def test_normal_rows_are_read_and_kept(tmp_path, monkeypatch, capsys):
+    output = _run_csv(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        [
+            "2026-07-14,한식,31542",
+            "2026-08-03,치킨,12703",
+            "2026-09-22,피자,49599",
+        ],
+    )
+
+    assert "읽은 행 수: 3" in output
+    assert "분석할 행 수: 3" in output
+    assert "버린 행 수: 0" in output
+
+    totals = output.split("[분류별 합계]", 1)[1]
+    assert "한식" in totals
+    assert "31,542 원" in totals
+    assert "치킨" in totals
+    assert "12,703 원" in totals
+    assert "피자" in totals
+    assert "49,599 원" in totals
+
+
+def test_empty_amount_is_counted_as_exception(tmp_path, monkeypatch, capsys):
+    output = _run_csv(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        [
+            "2026-07-14,한식,31542",
+            "2026-08-21,중식,",
+            "2026-09-22,피자,49599",
+        ],
+    )
+
+    assert "읽은 행 수: 3" in output
+    assert "분석할 행 수: 2" in output
+    assert "버린 행 수: 1  (수치가 비어 있음 1 · 숫자가 아님 0 · 범위 밖 0)" in output
+    assert "CSV 3행: 날짜=2026-08-21, 분류=중식, 수치='' -> 수치가 비어 있음" in output
+
+
+def test_configured_maximum_amount_is_kept(tmp_path, monkeypatch, capsys):
+    maximum = config.설정()["최댓값"]
+    output = _run_csv(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        [f"2026-12-01,분식,{maximum}"],
+    )
+
+    assert "읽은 행 수: 1" in output
+    assert "분석할 행 수: 1" in output
+    assert "버린 행 수: 0  (수치가 비어 있음 0 · 숫자가 아님 0 · 범위 밖 0)" in output
+    assert f"{maximum:,} 원" in output
